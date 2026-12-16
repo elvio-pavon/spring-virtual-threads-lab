@@ -1,0 +1,5 @@
+# Request handling uses Tomcat's platform pool (server.tomcat.threads.max).
+spring:
+  threads:
+    virtual:
+      enabled: false

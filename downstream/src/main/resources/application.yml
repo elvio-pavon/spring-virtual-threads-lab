@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: downstream-stub
+  threads:
+    virtual:
+      enabled: ${STUB_VIRTUAL_THREADS:false}
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: ${SERVER_PORT:8081}
+  error:
+    include-message: always
+  tomcat:
+    threads:
+      max: ${STUB_TOMCAT_MAX_THREADS:50}
+      min-spare: ${STUB_TOMCAT_MIN_SPARE:5}
+
+stub:
+  latency-ms: ${STUB_LATENCY_MS:200}
+  max-latency-ms: 60000
+  max-concurrent: ${STUB_MAX_CONCURRENT:0}
+  acquire-timeout: ${STUB_ACQUIRE_TIMEOUT:0ms}
+
+management:
+  endpoints:
+    access:
+      default: unrestricted
+    web:
+      exposure:
+        include: health

@@ -1,0 +1,7 @@
+# Request handling runs on a virtual thread per request.
+# server.tomcat.threads.max does not cap that concurrency; see the Spring Boot
+# virtual-threads section linked from the README.
+spring:
+  threads:
+    virtual:
+      enabled: true
