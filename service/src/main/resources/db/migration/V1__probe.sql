@@ -1,0 +1,6 @@
+CREATE TABLE probe (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    note TEXT NOT NULL
+);
+
+INSERT INTO probe (note) VALUES ('ok');

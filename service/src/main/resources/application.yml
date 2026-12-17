@@ -1,0 +1,74 @@
+spring:
+  application:
+    name: vtlab
+  threads:
+    virtual:
+      enabled: false
+  mvc:
+    problemdetails:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/vtlab}
+    username: ${DB_USER:vtlab}
+    password: ${DB_PASSWORD:vtlab}
+    hikari:
+      pool-name: vtlab
+      maximum-pool-size: ${HIKARI_MAX_POOL_SIZE:10}
+      minimum-idle: ${HIKARI_MIN_IDLE:2}
+      connection-timeout: ${HIKARI_CONNECTION_TIMEOUT_MS:3000}
+      validation-timeout: ${HIKARI_VALIDATION_TIMEOUT_MS:1000}
+      idle-timeout: ${HIKARI_IDLE_TIMEOUT_MS:60000}
+      max-lifetime: ${HIKARI_MAX_LIFETIME_MS:1800000}
+
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: always
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:50}
+      min-spare: ${TOMCAT_MIN_SPARE:5}
+
+lab:
+  db:
+    default-delay-ms: ${DB_DELAY_MS:200}
+    max-delay-ms: 60000
+  downstream:
+    base-url: ${DOWNSTREAM_BASE_URL:http://127.0.0.1:8081}
+    connect-timeout: ${DOWNSTREAM_CONNECT_TIMEOUT:2s}
+    read-timeout: ${DOWNSTREAM_READ_TIMEOUT:65s}
+  fanout:
+    platform-pool-size: ${FANOUT_PLATFORM_POOL_SIZE:20}
+    max-calls: ${FANOUT_MAX_CALLS:64}
+    timeout: ${FANOUT_TIMEOUT:30s}
+  pinning:
+    mode: ${PINNING_MODE:none}
+  gate:
+    enabled: false
+
+management:
+  endpoints:
+    # GET-only. Gate endpoints are application controllers and stay off unless lab.gate.enabled=true.
+    access:
+      default: read-only
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  # Tests turn off management.defaults.metrics.export.enabled. The specific flag stays on.
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    distribution:
+      percentiles:
+        hikaricp.connections.acquire: 0.5, 0.95, 0.99
+
+info:
+  app:
+    description: Virtual threads versus a platform Tomcat pool on I/O-bound endpoints.
