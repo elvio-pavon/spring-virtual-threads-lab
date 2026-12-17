@@ -26,6 +26,11 @@ import org.springframework.web.server.ResponseStatusException;
  * <p>{@link Joiner#allSuccessfulOrThrow()} cancels the other forks if one throws.
  * HTTP errors are returned as {@link CallResult}s, so the scope only fails on
  * an unexpected exception or on {@code withTimeout}.
+ *
+ * <p>On timeout the scope interrupts the forks and {@code close()} waits until
+ * they finish. {@code DownstreamClient} uses blocking {@code HttpClient.send},
+ * which throws {@code InterruptedException}, so that wait ends when the call
+ * unblocks rather than when the read timeout expires.
  */
 @Component
 public class StructuredFanOut {

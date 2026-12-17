@@ -21,6 +21,7 @@ spring:
       max-lifetime: ${HIKARI_MAX_LIFETIME_MS:1800000}
 
 server:
+  address: 127.0.0.1
   port: ${SERVER_PORT:8080}
   error:
     include-message: always
@@ -34,9 +35,9 @@ lab:
     default-delay-ms: ${DB_DELAY_MS:200}
     max-delay-ms: 60000
   downstream:
-    base-url: ${DOWNSTREAM_BASE_URL:http://localhost:8081}
+    base-url: ${DOWNSTREAM_BASE_URL:http://127.0.0.1:8081}
     connect-timeout: ${DOWNSTREAM_CONNECT_TIMEOUT:2s}
-    read-timeout: ${DOWNSTREAM_READ_TIMEOUT:10s}
+    read-timeout: ${DOWNSTREAM_READ_TIMEOUT:65s}
   fanout:
     platform-pool-size: ${FANOUT_PLATFORM_POOL_SIZE:20}
     max-calls: ${FANOUT_MAX_CALLS:64}
@@ -48,9 +49,9 @@ lab:
 
 management:
   endpoints:
-    # Only health is exposed by default. This process is a local lab, so these four are open.
+    # GET-only. Gate endpoints are application controllers and stay off unless lab.gate.enabled=true.
     access:
-      default: unrestricted
+      default: read-only
     web:
       exposure:
         include: health,info,metrics,prometheus

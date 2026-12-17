@@ -34,33 +34,38 @@ public class ExecutorFanOut {
 
     public List<CallResult> callAll(int count, int delayMs) {
         List<Future<CallResult>> futures = new ArrayList<>(count);
-        for (int index = 0; index < count; index++) {
-            int callIndex = index;
-            futures.add(executor.submit(() -> callOne(callIndex, delayMs)));
-        }
-        long deadline = System.nanoTime() + properties.fanout().timeout().toNanos();
-        List<CallResult> results = new ArrayList<>(count);
-        for (Future<CallResult> future : futures) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
-                future.cancel(true);
-                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "Fan-out timed out waiting for a call");
+        try {
+            for (int index = 0; index < count; index++) {
+                int callIndex = index;
+                futures.add(executor.submit(() -> callOne(callIndex, delayMs)));
             }
-            try {
-                results.add(future.get(remaining, TimeUnit.NANOSECONDS));
-            } catch (TimeoutException ex) {
+            long deadline = System.nanoTime() + properties.fanout().timeout().toNanos();
+            List<CallResult> results = new ArrayList<>(count);
+            for (Future<CallResult> future : futures) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "Fan-out timed out waiting for a call");
+                }
+                try {
+                    results.add(future.get(remaining, TimeUnit.NANOSECONDS));
+                } catch (TimeoutException ex) {
+                    throw new ResponseStatusException(
+                            HttpStatus.GATEWAY_TIMEOUT, "Fan-out timed out waiting for a call", ex);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Fan-out was interrupted", ex);
+                } catch (ExecutionException ex) {
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_GATEWAY, "Fan-out call failed", ex.getCause() == null ? ex : ex.getCause());
+                }
+            }
+            results.sort(Comparator.comparingInt(CallResult::index));
+            return results;
+        } finally {
+            for (Future<CallResult> future : futures) {
                 future.cancel(true);
-                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "Fan-out timed out waiting for a call", ex);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Fan-out was interrupted", ex);
-            } catch (ExecutionException ex) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY, "Fan-out call failed", ex.getCause() == null ? ex : ex.getCause());
             }
         }
-        results.sort(Comparator.comparingInt(CallResult::index));
-        return results;
     }
 
     private CallResult callOne(int index, int delayMs) {

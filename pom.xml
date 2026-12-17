@@ -26,6 +26,7 @@
 
     <properties>
         <java.version>25</java.version>
+        <tomcat.version>10.1.63</tomcat.version>
         <wiremock.version>3.13.3</wiremock.version>
     </properties>
 

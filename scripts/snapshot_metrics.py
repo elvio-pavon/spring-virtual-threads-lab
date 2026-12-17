@@ -2,6 +2,7 @@
 """Scrape Prometheus text and append Hikari and JVM thread samples."""
 
 import argparse
+import signal
 import sys
 import time
 import urllib.error
@@ -63,15 +64,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--duration-seconds", type=float, required=True)
     parser.add_argument("--interval-seconds", type=float, default=1.0)
     args = parser.parse_args()
 
-    deadline = time.monotonic() + args.duration_seconds
+    stop = False
+
+    def request_stop(_signum, _frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(",".join(COLUMNS) + "\n")
         handle.flush()
-        while True:
+        while not stop:
             now = time.time()
             try:
                 body = scrape(args.url)
@@ -81,9 +89,10 @@ def main():
                 values = [None] * (len(COLUMNS) - 1)
             handle.write(",".join([str(int(now * 1000)), *[cell(value) for value in values]]) + "\n")
             handle.flush()
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(args.interval_seconds)
+            slept = 0.0
+            while slept < args.interval_seconds and not stop:
+                time.sleep(0.1)
+                slept += 0.1
 
 
 if __name__ == "__main__":

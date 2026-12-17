@@ -31,7 +31,7 @@ public class FanOutController {
             @RequestParam(name = "delayMs", required = false) Integer delayMs,
             @RequestParam(name = "strategy", defaultValue = "executor") String strategy) {
         int count = RequestChecks.fanOutCount(n, properties.fanout().maxCalls());
-        int delay = RequestChecks.delayMs(delayMs, properties.db());
+        int delay = RequestChecks.httpDelayMs(delayMs, properties.db(), properties.downstream().readTimeout());
         String selected = RequestChecks.fanOutStrategy(strategy);
         List<CallResult> calls = selected.equals(StructuredFanOut.NAME)
                 ? structuredFanOut.callAll(count, delay)

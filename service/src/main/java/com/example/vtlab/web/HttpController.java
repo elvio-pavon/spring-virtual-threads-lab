@@ -27,7 +27,7 @@ public class HttpController {
     ResponseEntity<HttpResponse> http(
             @RequestParam(name = "delayMs", required = false) Integer delayMs,
             @RequestParam(name = "pinning", required = false) String pinningMode) {
-        int delay = RequestChecks.delayMs(delayMs, properties.db());
+        int delay = RequestChecks.httpDelayMs(delayMs, properties.db(), properties.downstream().readTimeout());
         PinningMode mode = RequestChecks.pinningMode(pinningMode, properties.pinning().mode());
         DownstreamReply reply = pinning.call(mode, () -> client.get(delay));
         HttpResponse body = new HttpResponse(delay, mode.wireName(), reply.status(), reply.body(), ThreadInfo.current());

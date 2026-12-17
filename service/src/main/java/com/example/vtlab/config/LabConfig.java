@@ -5,27 +5,9 @@ import java.util.concurrent.Executors;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.web.client.RestClient;
 
 @Configuration
 public class LabConfig {
-
-    /**
-     * HttpURLConnection blocks the calling thread on the socket read.
-     * That is the I/O this lab is comparing. The JDK HttpClient would hide
-     * part of the wait on its own executor.
-     */
-    @Bean
-    RestClient downstreamRestClient(LabProperties properties) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(properties.downstream().connectTimeout());
-        factory.setReadTimeout(properties.downstream().readTimeout());
-        return RestClient.builder()
-                .baseUrl(properties.downstream().baseUrl().toString())
-                .requestFactory(factory)
-                .build();
-    }
 
     /**
      * Executor fan-out follows the active thread mode.

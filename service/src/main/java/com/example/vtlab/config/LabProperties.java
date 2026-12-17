@@ -19,7 +19,7 @@ public record LabProperties(
             db = new Db(200, 60_000);
         }
         if (downstream == null) {
-            downstream = new Downstream(URI.create("http://localhost:8081"), Duration.ofSeconds(2), Duration.ofSeconds(10));
+            downstream = new Downstream(URI.create("http://127.0.0.1:8081"), Duration.ofSeconds(2), Duration.ofSeconds(65));
         }
         if (fanout == null) {
             fanout = new Fanout(20, 64, Duration.ofSeconds(30));
@@ -39,9 +39,9 @@ public record LabProperties(
     }
 
     public record Downstream(
-            @DefaultValue("http://localhost:8081") URI baseUrl,
+            @DefaultValue("http://127.0.0.1:8081") URI baseUrl,
             @DefaultValue("2s") Duration connectTimeout,
-            @DefaultValue("10s") Duration readTimeout
+            @DefaultValue("65s") Duration readTimeout
     ) {
     }
 

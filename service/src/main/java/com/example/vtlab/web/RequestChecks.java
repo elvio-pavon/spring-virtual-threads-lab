@@ -2,6 +2,7 @@ package com.example.vtlab.web;
 
 import com.example.vtlab.config.LabProperties;
 import com.example.vtlab.pinning.PinningMode;
+import java.time.Duration;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -15,6 +16,21 @@ public final class RequestChecks {
         if (delay < 0 || delay > db.maxDelayMs()) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "delayMs must be between 0 and " + db.maxDelayMs());
+        }
+        return delay;
+    }
+
+    /**
+     * Same bounds as {@link #delayMs}, and also rejects a delay the downstream
+     * client would turn into a read-timeout 502.
+     */
+    public static int httpDelayMs(Integer requested, LabProperties.Db db, Duration readTimeout) {
+        int delay = delayMs(requested, db);
+        long limitMs = readTimeout.toMillis();
+        if (delay > limitMs) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "delayMs " + delay + " exceeds the downstream read timeout of " + limitMs + "ms");
         }
         return delay;
     }

@@ -15,6 +15,10 @@ public abstract class LabTestSupport {
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
     static final WireMockServer WIREMOCK = new WireMockServer(wireMockConfig().dynamicPort());
 
+    public static WireMockServer wireMock() {
+        return WIREMOCK;
+    }
+
     static {
         POSTGRES.start();
         WIREMOCK.start();

@@ -45,9 +45,9 @@ Request threads:
 Fan-out (`GET /lab/fanout?strategy=`):
 
 - `executor` follows the profile. Virtual mode uses one virtual thread per call (`fanout-vt-*`). Platform mode uses a fixed platform pool (`fanout-*`, size `lab.fanout.platform-pool-size`).
-- `structured` uses `StructuredTaskScope` (JEP 505, preview on JDK 25). Forks are virtual threads (`fanout-sc-*`) even when the request thread is a Tomcat platform thread. That is how the API is specified, not a bug. The scope is opened with `Joiner.allSuccessfulOrThrow()` and a timeout. HTTP errors are returned on each call instead of failing the scope; an unexpected exception or the timeout fails the request. `HttpURLConnection` does not stop promptly when the scope interrupts it, so a timed-out fan-out can still sit until the downstream read timeout.
+- `structured` uses `StructuredTaskScope` (JEP 505, preview on JDK 25). Forks are virtual threads (`fanout-sc-*`) even when the request thread is a Tomcat platform thread. That is how the API is specified, not a bug. The scope is opened with `Joiner.allSuccessfulOrThrow()` and a timeout. HTTP errors are returned on each call instead of failing the scope; an unexpected exception or the timeout fails the request. On timeout the scope interrupts the forks and `close()` waits until they finish. The downstream client uses blocking `HttpClient.send`, which throws `InterruptedException`, so that wait ends when the call unblocks.
 
-The HTTP client is `HttpURLConnection` via `SimpleClientHttpRequestFactory`, so the calling thread blocks in the socket read. The JDK `HttpClient` would move some of that wait onto its own threads and make the comparison harder to read.
+The downstream client calls `HttpClient.send` on the calling thread. The caller blocks for the response. Interrupt aborts the exchange, so a fan-out timeout can return a platform-pool worker instead of holding it until the read timeout.
 
 `GET /lab/mode` reports the flags the process actually started with, plus the thread that served the request (`virtual`, name, id).
 
@@ -73,7 +73,7 @@ Endpoints on the lab service:
 | `GET /actuator/prometheus` | Hikari gauges and timers, JVM thread metrics. |
 | `GET /actuator/health` | Includes the database. |
 
-Only `health` is exposed over HTTP by default. This lab also exposes `info`, `metrics`, and `prometheus`, with access left unrestricted. Do not put that on a shared network. Spring Boot tests turn off metric exports unless `management.prometheus.metrics.export.enabled` is true; the lab sets that so `/actuator/prometheus` exists in tests and in a normal run.
+Only `health` is exposed over HTTP by default. This lab also exposes `info`, `metrics`, and `prometheus`, with actuator access set to read-only. The service, the stub, and Postgres listen on `127.0.0.1`. Do not put that on a shared network. Spring Boot tests turn off metric exports unless `management.prometheus.metrics.export.enabled` is true; the lab sets that so `/actuator/prometheus` exists in tests and in a normal run. `delayMs` on `/lab/http` and `/lab/fanout` must be within the downstream read timeout (default 65s, above the 60000 ms delay cap). A larger `delayMs` is rejected with 400 instead of becoming a read-timeout 502.
 
 `pinning` on `/lab/db` and `/lab/http`, and `mode` on `/lab/pinning`, override `lab.pinning.mode` for that request. Values: `none`, `synchronized`, `reentrant-lock`, `native`.
 
@@ -84,7 +84,7 @@ Downstream stub:
 | `GET /delay?ms=` | `Thread.sleep`. Default delay is `stub.latency-ms`. |
 | `GET /status` | In-flight calls, the concurrency cap, and whether this request is on a virtual thread. |
 
-If `stub.max-concurrent` is greater than 0, extra calls fail with 429 once the semaphore is full. `stub.acquire-timeout` is how long a call waits for a permit (`0ms` fails immediately). `stub.virtual-threads` and `stub.tomcat.max-threads` (`STUB_VIRTUAL_THREADS`, `STUB_TOMCAT_MAX_THREADS`) are the stub's own thread mode, independent of the lab service.
+If `stub.max-concurrent` is greater than 0, extra calls fail with 429 once the semaphore is full. `stub.acquire-timeout` is how long a call waits for a permit (`0ms` fails immediately). That cap stays off unless you set `STUB_MAX_CONCURRENT`. `stub.virtual-threads` and `stub.tomcat.max-threads` (`STUB_VIRTUAL_THREADS`, `STUB_TOMCAT_MAX_THREADS`) are the stub's own thread mode. For fan-out, when you have not set either knob and the stub's Tomcat pool is smaller than the calls in flight (`VUS * FANOUT_N` for virtual threads or structured fan-out, `FANOUT_PLATFORM_POOL_SIZE` for platform executor fan-out), the experiment script raises the stub pool to that demand so the stub does not silently cap the run. The effective caps are written to `metadata.json`.
 
 ## Run a service by hand
 
@@ -124,9 +124,9 @@ One entry point:
 
 The same thing via make: `make experiment MODE=virtual SCENARIO=db`.
 
-The script starts Postgres if needed, packages both jars (skip with `SKIP_BUILD=1`), starts the stub and the service, runs k6, scrapes Prometheus about once a second, and writes `results/<timestamp>-<mode>-<scenario>/`. It then stops the two Java processes. It does not stop Postgres. `docker compose down` does.
+The script starts Postgres if needed, packages both jars (skip with `SKIP_BUILD=1`), refuses to start if port 8080 or 8081 is already taken, starts the stub and the service, runs k6, scrapes Prometheus during the measured window, and writes `results/<timestamp>-<mode>-<scenario>/`. It then stops the two Java processes. It does not stop Postgres. `docker compose down` does.
 
-k6 is `grafana/k6:2.4.0` through Docker, reaching the service as `host.docker.internal`. Set `K6_BIN` to a local k6 binary if you would rather not pull the image.
+k6 is `grafana/k6:2.4.0` through Docker with `--network host`, so it can reach `127.0.0.1`. Set `K6_BIN` to a local k6 binary if you would rather not pull the image. Each script has a warmup scenario (`WARMUP`, default 5s) and a measure scenario. Exported latency and the Hikari scrape cover the measure scenario only. k6 fails the run when `http_req_failed` in that scenario is non-zero. Set `EXPECT_HTTP_ERRORS=1` when you want 503s or 429s to count as data instead of a failed run.
 
 ```bash
 ./scripts/run-experiment.sh virtual db
@@ -150,18 +150,21 @@ Knobs the script exports into the process:
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `VUS` | 20 | k6 closed-loop virtual users |
-| `DURATION` | 30s | k6 duration (`30s`, `2m`) |
+| `DURATION` | 30s | Measured window after warmup (`30s`, `2m`) |
+| `WARMUP` | 5s | k6 warmup. Not included in exported stats or Hikari samples |
 | `DELAY_MS` | 200 | `delayMs` on every request |
 | `FANOUT_N` | 8 | fan-out width |
 | `HIKARI_MAX_POOL_SIZE` | 10 | Hikari maximum pool size |
 | `HIKARI_MIN_IDLE` | 2 | Hikari minimum idle |
 | `HIKARI_CONNECTION_TIMEOUT_MS` | 3000 | How long a request waits for a connection before 503 |
-| `TOMCAT_MAX_THREADS` | 50 | Platform request-thread cap. Ignored for request concurrency when virtual threads are on |
+| `TOMCAT_MAX_THREADS` | 50, or below `VUS` for platform `http` | Platform request-thread cap. Ignored for request concurrency when virtual threads are on |
 | `FANOUT_PLATFORM_POOL_SIZE` | 20 | Executor fan-out pool in platform mode |
-| `PINNING_MODE` | none | `none`, `synchronized`, `reentrant-lock`, `native` |
-| `STUB_MAX_CONCURRENT` | 0 | 0 means no stub semaphore |
-| `STUB_TOMCAT_MAX_THREADS` | 50 | Stub platform pool |
+| `PINNING_MODE` | none | `none`, `synchronized`, `reentrant-lock`, `native`. Passed on `/lab/pinning` |
+| `STUB_MAX_CONCURRENT` | 0 | 0 means no stub semaphore. Not set for you |
+| `STUB_TOMCAT_MAX_THREADS` | 50, or fan-out demand if you did not set it | Stub platform pool |
 | `STUB_VIRTUAL_THREADS` | false | Stub `spring.threads.virtual.enabled` |
+| `EXPECT_HTTP_ERRORS` | 0 | Set to `1` to keep a run that returns 503 or 429 |
+| `JFR` | 0 | Set to `1` to write `pinning.jfr` in the run directory |
 
 Each run directory contains `summary.md` (p50, p95, p99, throughput, error rate, peak Hikari active and pending), `k6-summary.json`, `metrics.csv`, `prometheus-last.txt`, and the two Java logs. `results/template.md` is a blank comparison table. Copy into it, or into Findings, only after you have run the experiment yourself.
 
@@ -170,7 +173,7 @@ Each run directory contains `summary.md` (p50, p95, p99, throughput, error rate,
 Prometheus names, scraped from `/actuator/prometheus`:
 
 - `hikaricp_connections_active`, `hikaricp_connections_idle`, `hikaricp_connections_pending` for pool `vtlab`
-- `hikaricp_connections_acquire_seconds_sum` and `_count` for connection acquire time (a process-lifetime timer, so it includes startup). Percentiles for the same timer are enabled at 0.5, 0.95, and 0.99
+- `hikaricp_connections_acquire_seconds_sum` and `_count` for connection acquire time. `summary.md` reports the change in that pair across the measure window, not the process-lifetime totals. Percentiles for the same timer are enabled at 0.5, 0.95, and 0.99
 - `jvm_threads_live_threads` and `jvm_threads_states_threads`
 
 The same series exist as JSON under `/actuator/metrics/hikaricp.connections.active` (and `idle`, `pending`, `hikaricp.connections.acquire`).
@@ -204,36 +207,23 @@ The four modes in `BlockingPin` are there so you can separate those facts under 
 
 JDK 25's `default.jfc` and `profile.jfc` enable `jdk.VirtualThreadPinned` with a threshold of 20 ms. Shorter sleeps will not show up in those profiles. `jfr/virtual-thread-pinned.jfc` sets the threshold to 1 ms and records only that event. Use a `delayMs` above the threshold you actually configured.
 
-Start the service yourself (the experiment script kills its JVM when k6 finishes), then:
+`JFR=1` starts the service with that settings file and writes the recording into the run directory when the JVM exits:
 
 ```bash
-jcmd <pid> JFR.start name=pinning settings=jfr/virtual-thread-pinned.jfc filename=pinning.jfr
-# in another shell, with the virtual profile:
-PINNING_MODE=native ./scripts/run-experiment.sh virtual pinning
-jcmd <pid> JFR.dump name=pinning filename=pinning.jfr
-jcmd <pid> JFR.stop name=pinning
-jfr print --events jdk.VirtualThreadPinned pinning.jfr
+JFR=1 PINNING_MODE=native ./scripts/run-experiment.sh virtual pinning
+jfr print --events jdk.VirtualThreadPinned results/<run>/pinning.jfr
 ```
 
-Or start the recording with the process:
-
-```bash
-java -XX:StartFlightRecording:filename=pinning.jfr,dumponexit=true,settings=jfr/virtual-thread-pinned.jfc \
-  --enable-preview --enable-native-access=ALL-UNNAMED \
-  -jar service/target/vtlab-service.jar \
-  --spring.profiles.active=virtual
-```
-
-The event is only emitted for virtual threads. A platform-profile run of the native path blocks a Tomcat thread in the upcall and does not produce `jdk.VirtualThreadPinned`. Read `pinnedReason`, `carrierThread`, and the stack. The stack for `native` goes through `NativeCallbackPin.compare`.
+The pinning script calls `/lab/pinning?mode=` with `PINNING_MODE`. The event is only emitted for virtual threads. A platform-profile run of the native path blocks a Tomcat thread in the upcall and does not produce `jdk.VirtualThreadPinned`. Read `pinnedReason`, `carrierThread`, and the stack. The stack for `native` goes through `NativeCallbackPin.compare`.
 
 ## Experiments to try
 
-1. Database pool. Run `db` in both modes with the default pool, then with `HIKARI_MAX_POOL_SIZE` below `VUS`. Compare p99, error rate, and `hikaricp_connections_pending`. The pool, not the thread type, caps how many `pg_sleep` calls can run at once.
-2. Request threads. Run `http` in platform mode with `TOMCAT_MAX_THREADS` below `VUS`, then the same `VUS` in virtual mode. The platform pool should show up as a concurrency cap. The virtual run should not, until something else saturates.
-3. Downstream limit. Set `STUB_MAX_CONCURRENT` (and, separately, `STUB_TOMCAT_MAX_THREADS` with `STUB_VIRTUAL_THREADS=false`). 429s from the stub mean the bottleneck moved off the lab service. Repeat with `STUB_VIRTUAL_THREADS=true`.
-4. Pinning versus contention. Virtual mode, scenario `pinning`, `PINNING_MODE` of `synchronized`, then `reentrant-lock`, then `native`, with JFR as above. `synchronized` and `reentrant-lock` should show no `jdk.VirtualThreadPinned` and should still collapse throughput, because one lock is shared by every request. `native` should record pin events. Then run `db` with `PINNING_MODE=native` so each request pins a carrier and holds a connection.
+1. Database pool. Run `db` in both modes with the default pool, then with `HIKARI_MAX_POOL_SIZE` below `VUS`. Compare p99, error rate, and `hikaricp_connections_pending`. The pool, not the thread type, caps how many `pg_sleep` calls can run at once. Add `EXPECT_HTTP_ERRORS=1` when you expect connection-timeout 503s; otherwise k6 fails the run.
+2. Request threads. `./scripts/run-experiment.sh platform http` defaults `TOMCAT_MAX_THREADS` below `VUS` and prints both numbers in `summary.md`. Run the same `VUS` in virtual mode. The platform pool should show up as a concurrency cap. The virtual run should not, until something else saturates.
+3. Downstream limit. Set `STUB_MAX_CONCURRENT` (and, separately, `STUB_TOMCAT_MAX_THREADS` with `STUB_VIRTUAL_THREADS=false`). 429s from the stub mean the bottleneck moved off the lab service. Set `EXPECT_HTTP_ERRORS=1` so those 429s do not fail the script. Repeat with `STUB_VIRTUAL_THREADS=true`.
+4. Pinning versus contention. `JFR=1` with virtual mode, scenario `pinning`, `PINNING_MODE` of `synchronized`, then `reentrant-lock`, then `native`. `synchronized` and `reentrant-lock` should show no `jdk.VirtualThreadPinned` and should still collapse throughput, because one lock is shared by every request. `native` should record pin events. Then run `db` with `PINNING_MODE=native` so each request pins a carrier and holds a connection.
 5. Fan-out. Raise `FANOUT_N`. Compare platform `fanout` with a small `FANOUT_PLATFORM_POOL_SIZE`, virtual `fanout`, and `fanout-structured` in both modes. Structured workers stay virtual in platform mode; the caller is still a Tomcat platform thread. Check the `worker.virtual` field in a single response before you trust a load-test graph.
-6. Acquire timeout. Lower `HIKARI_CONNECTION_TIMEOUT_MS` on a saturated `db` run and watch 503s. Raise it and watch `hikaricp_connections_pending` instead of errors. Same pool, different symptom.
+6. Acquire timeout. Lower `HIKARI_CONNECTION_TIMEOUT_MS` on a saturated `db` run and watch 503s (`EXPECT_HTTP_ERRORS=1`). Raise it and watch `hikaricp_connections_pending` instead of errors. Same pool, different symptom.
 
 ## Tests and CI
 
