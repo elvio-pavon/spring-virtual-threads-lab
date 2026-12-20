@@ -9,12 +9,12 @@ This repository does not ship measured results. `results/` has a template and a 
 ## Stack
 
 - JDK 25 (current LTS). Structured concurrency is still a preview API on this release (JEP 505). The service module is compiled with `--enable-preview`. The downstream stub is not.
-- Spring Boot 3.5.16, the latest 3.x line on Maven Central. Spring Boot 4 is a later major; this lab stays on 3.x.
+- Spring Boot 4.2.0.
 - Maven Wrapper, Flyway, HikariCP, Postgres 16 (Docker Compose for experiments, Testcontainers for tests).
 - Micrometer Prometheus via Actuator.
 - k6 2.4.0 for the load scripts. WireMock is used only inside the service's integration tests. The runnable downstream is a second small Spring Boot app.
 
-Spring Boot's virtual-thread support is documented here: [Spring Boot 3.5, virtual threads](https://docs.spring.io/spring-boot/3.5/reference/features/spring-application.html#features.spring-application.virtual-threads). That page says virtual threads need Java 21 or later and that Java 24 or later is strongly recommended. It also says that, once virtual threads are enabled, properties that configure thread pools no longer cap request concurrency, because virtual threads are scheduled on a JVM-wide platform carrier pool.
+Spring Boot's virtual-thread support is documented here: [Spring Boot 4.2, virtual threads](https://docs.spring.io/spring-boot/4.2/reference/features/spring-application.html#features.spring-application.virtual-threads). That page says virtual threads need Java 21 or later and that Java 24 or later is strongly recommended. It also says that, once virtual threads are enabled, properties that configure thread pools no longer cap request concurrency, because virtual threads are scheduled on a JVM-wide platform carrier pool.
 
 ## Architecture
 
@@ -246,5 +246,5 @@ After your runs, write what moved and what did not: request threads, the Hikari 
 - [JEP 505: Structured Concurrency (Fifth Preview)](https://openjdk.org/jeps/505)
 - [Structured Concurrency, JDK 25](https://docs.oracle.com/en/java/javase/25/core/structured-concurrency.html)
 - [`StructuredTaskScope`, JDK 25](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/StructuredTaskScope.html)
-- [Spring Boot 3.5, virtual threads](https://docs.spring.io/spring-boot/3.5/reference/features/spring-application.html#features.spring-application.virtual-threads)
-- [Spring Boot 3.5, metrics](https://docs.spring.io/spring-boot/3.5/reference/actuator/metrics.html)
+- [Spring Boot 4.2, virtual threads](https://docs.spring.io/spring-boot/4.2/reference/features/spring-application.html#features.spring-application.virtual-threads)
+- [Spring Boot 4.2, metrics](https://docs.spring.io/spring-boot/4.2/reference/actuator/metrics.html)
