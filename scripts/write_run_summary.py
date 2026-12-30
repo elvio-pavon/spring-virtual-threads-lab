@@ -29,7 +29,11 @@ def field(metadata, key):
 
 
 def measured_metric(summary, base):
-    """Prefer the k6 submetric for the measure scenario over the whole-test rollup."""
+    """Return the k6 submetric for the measure scenario.
+
+    The whole-test rollup includes warmup, so a missing measure submetric is
+    an error rather than a fallback.
+    """
     metrics = {} if not summary else (summary.get("metrics") or {})
     chosen = None
     for name in metrics:
@@ -41,9 +45,31 @@ def measured_metric(summary, base):
             continue
         if chosen is None or name.count(",") < chosen.count(","):
             chosen = name
-    if chosen is not None:
-        return metric_values(summary, chosen)
-    return metric_values(summary, base)
+    if chosen is None:
+        return None
+    values = metric_values(summary, chosen)
+    return values if values else None
+
+
+def duration_seconds(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.endswith("s") and text[:-1].isdigit():
+        return int(text[:-1])
+    if text.endswith("m") and text[:-1].isdigit():
+        return int(text[:-1]) * 60
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def measure_throughput(reqs, metadata):
+    count = pick(reqs or {}, "count")
+    seconds = duration_seconds(metadata.get("duration"))
+    if count is None or seconds is None or seconds <= 0:
+        return None
+    return float(count) / float(seconds)
 
 
 def sample_rows(path):
@@ -139,6 +165,20 @@ def main():
     reqs = measured_metric(summary, "http_reqs")
     failed = measured_metric(summary, "http_req_failed")
     checks = measured_metric(summary, "checks")
+    throughput = measure_throughput(reqs, metadata)
+
+    missing = []
+    if duration is None:
+        missing.append("http_req_duration{scenario:measure}")
+    if reqs is None:
+        missing.append("http_reqs{scenario:measure}")
+    if failed is None:
+        missing.append("http_req_failed{scenario:measure}")
+    if throughput is None and reqs is not None:
+        missing.append("measure duration for throughput")
+    metric_error = None
+    if missing:
+        metric_error = "missing measure-window metric(s): " + ", ".join(missing)
 
     rows = sample_rows(run / "metrics.csv")
     window_error = check_measurement_window(rows, metadata)
@@ -185,18 +225,20 @@ def main():
         "",
         "| metric | value |",
         "| --- | --- |",
-        f"| p50 ms | {fmt(pick(duration, 'p(50)', 'med'))} |",
-        f"| p95 ms | {fmt(pick(duration, 'p(95)'))} |",
-        f"| p99 ms | {fmt(pick(duration, 'p(99)'))} |",
-        f"| avg ms | {fmt(pick(duration, 'avg'))} |",
-        f"| max ms | {fmt(pick(duration, 'max'))} |",
-        f"| requests | {fmt(pick(reqs, 'count'), 0)} |",
-        f"| throughput rps | {fmt(pick(reqs, 'rate'))} |",
-        f"| error rate | {fmt(pick(failed, 'rate', 'value'), 4)} |",
-        f"| checks rate | {fmt(pick(checks, 'rate', 'value'), 4)} |",
+        f"| p50 ms | {fmt(pick(duration or {}, 'p(50)', 'med'))} |",
+        f"| p95 ms | {fmt(pick(duration or {}, 'p(95)'))} |",
+        f"| p99 ms | {fmt(pick(duration or {}, 'p(99)'))} |",
+        f"| avg ms | {fmt(pick(duration or {}, 'avg'))} |",
+        f"| max ms | {fmt(pick(duration or {}, 'max'))} |",
+        f"| requests | {fmt(pick(reqs or {}, 'count'), 0)} |",
+        f"| throughput rps | {fmt(throughput)} |",
+        f"| error rate | {fmt(pick(failed or {}, 'rate', 'value'), 4)} |",
+        f"| checks rate | {fmt(pick(checks or {}, 'rate', 'value'), 4)} |",
         "",
-        "Latency, throughput, and error rate are the k6 `measure` scenario only "
+        "Latency, request count, and error rate are the k6 `measure` scenario only "
         "(warmup iterations are excluded). "
+        "Throughput is the measure-window request count divided by the configured "
+        "measure duration. "
         "Error rate is `http_req_failed` for responses outside HTTP 200.",
         "",
         "## Hikari and JVM samples",
@@ -215,10 +257,16 @@ def main():
         "Raw files: `k6-summary.json`, `metrics.csv`, `prometheus-last.txt`, `service.log`, `downstream.log`.",
         "",
     ]
+    if metric_error:
+        lines.append(f"Measure-window metric check failed: {metric_error}")
+        lines.append("")
     if window_error:
         lines.append(f"Measurement window check failed: {window_error}")
         lines.append("")
     (run / "summary.md").write_text("\n".join(line for line in lines if line is not None), encoding="utf-8")
+    if metric_error:
+        print(metric_error, file=sys.stderr)
+        return 1
     if window_error:
         print(window_error, file=sys.stderr)
         return 1
