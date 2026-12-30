@@ -9,10 +9,16 @@ const vus = Number(__ENV.VUS || 20);
 const expectErrors = __ENV.EXPECT_HTTP_ERRORS === '1';
 
 export function buildOptions() {
-  const thresholds = {};
-  if (!expectErrors) {
-    thresholds['http_req_failed{scenario:measure}'] = ['rate==0'];
-  }
+  // k6 exports a tagged submetric only when a threshold names it. Dummy
+  // thresholds keep the measure-window duration and request count in the
+  // summary export. The error-rate threshold still fails the run unless
+  // EXPECT_HTTP_ERRORS=1.
+  const thresholds = {
+    'http_req_duration{scenario:measure}': ['max>=0'],
+    'http_reqs{scenario:measure}': ['count>=0'],
+    'http_req_failed{scenario:measure}': expectErrors ? ['rate>=0'] : ['rate==0'],
+    'checks{scenario:measure}': ['rate>=0'],
+  };
   return {
     scenarios: {
       warmup: {

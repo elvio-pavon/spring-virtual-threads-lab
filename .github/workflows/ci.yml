@@ -29,5 +29,8 @@ jobs:
           cache: maven
 
       # Load tests stay out of CI. They are a manual experiment; see scripts/run-experiment.sh.
+      - name: Summary writer tests
+        run: python3 scripts/test_write_run_summary.py
+
       - name: Verify
         run: ./mvnw -B verify

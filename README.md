@@ -4,7 +4,7 @@ Do virtual threads help an I/O-bound Spring Boot service, and when they do not, 
 
 The service spends its time waiting: on Postgres (`pg_sleep` while holding a pooled connection), on a slow HTTP stub, or on many of those HTTP calls at once. Two configurations serve the same endpoints. One turns on `spring.threads.virtual.enabled=true`. The other keeps Tomcat's platform thread pool and a fixed executor for fan-out. A k6 script records latency, throughput, and errors, and a second script samples Hikari and JVM thread metrics while the run is in progress.
 
-This repository does not ship measured results. `results/` has a template and a place for your runs. The Findings section at the bottom is empty on purpose.
+The Findings section at the bottom records one set of runs from 2026-12-30 on a shared cloud VM. `results/` still has a blank template and a place for your own runs. Those Findings numbers are not a baseline for other machines.
 
 ## Stack
 
@@ -166,7 +166,7 @@ Knobs the script exports into the process:
 | `EXPECT_HTTP_ERRORS` | 0 | Set to `1` to keep a run that returns 503 or 429 |
 | `JFR` | 0 | Set to `1` to write `pinning.jfr` in the run directory |
 
-Each run directory contains `summary.md` (p50, p95, p99, throughput, error rate, peak Hikari active and pending), `k6-summary.json`, `metrics.csv`, `prometheus-last.txt`, and the two Java logs. `results/template.md` is a blank comparison table. Copy into it, or into Findings, only after you have run the experiment yourself.
+Each run directory contains `summary.md` (p50, p95, p99, throughput, error rate, peak Hikari active and pending), `k6-summary.json`, `metrics.csv`, `prometheus-last.txt`, and the two Java logs. `results/template.md` is a blank comparison table. Copy into it after you have run the experiment yourself. Findings below already contains the 2026-12-30 runs.
 
 ## What to look at
 
@@ -235,9 +235,117 @@ GitHub Actions runs `./mvnw verify` on JDK 25. It does not run k6. Workflow acti
 
 ## Findings
 
-(empty)
+These numbers come from `./scripts/run-experiment.sh` on 2026-12-30. They were measured on a shared cloud VM, not on a dedicated lab machine. `results/template.md` is still a blank table for later runs.
 
-After your runs, write what moved and what did not: request threads, the Hikari pool, the stub, lock contention, carrier pinning. Put the numbers next to the configuration that produced them. The template in `results/template.md` is a reasonable shape.
+### Environment
+
+- Date: 2026-12-30 (UTC).
+- CPU: 4 cores, Intel Xeon, 1 thread per core, KVM guest.
+- RAM: 15.6 GiB (`MemTotal`).
+- JDK: OpenJDK 25.0.5.1 (`25.0.5.1+2-1-24.04.1-Ubuntu`).
+- Spring Boot: 4.2.0.
+- HikariCP: 7.1.0 (from `BOOT-INF/lib/HikariCP-7.1.0.jar`).
+- Postgres: 16.16 (`postgres:16-alpine` from Compose).
+- k6: 2.4.0 (`grafana/k6:2.4.0` through Docker, `--network host`).
+- Load generator, lab service, downstream stub, and Postgres all ran on the same VM.
+
+Limits of the test: shared cloud VM; k6 on the same machine as the service; closed-loop constant VUs; `pg_sleep` and `Thread.sleep` as simulated I/O; 5 s warmup and 30 s measure window; one or two runs per configuration, not a long soak.
+
+Latency, request counts, and throughput below are the `summary.md` values for the k6 measure window. Throughput is the measure-window request count divided by 30 s. Hikari peaks and acquire means are from the Prometheus scrape of that same window. Error rate was 0 on every run reported here.
+
+Default knobs unless a command says otherwise: `VUS=20`, `DURATION=30s`, `WARMUP=5s`, `DELAY_MS=200`, `HIKARI_MAX_POOL_SIZE=10`, `HIKARI_CONNECTION_TIMEOUT_MS=3000`, `PINNING_MODE=none`, `STUB_MAX_CONCURRENT=0`, `STUB_VIRTUAL_THREADS=false`. After the first package, later runs used `SKIP_BUILD=1`.
+
+### Database pool: virtual vs platform
+
+Commands, each run twice:
+
+```bash
+JFR=1 ./scripts/run-experiment.sh virtual db
+JFR=1 ./scripts/run-experiment.sh platform db
+```
+
+`VUS=20`, pool size 10, `delayMs=200`, platform Tomcat max 50. Two runs per mode.
+
+| run | mode | p50 ms | p99 ms | requests | throughput rps | error rate | Hikari active peak | Hikari pending peak | acquire mean s | jdk.VirtualThreadPinned |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 20261230T205412Z | virtual | 403.26 | 604.43 | 1488 | 49.60 | 0 | 10 | 10 | 0.200936 | 3 |
+| 20261230T205534Z | virtual | 403.33 | 552.05 | 1488 | 49.60 | 0 | 10 | 10 | 0.200877 | 1 |
+| 20261230T205453Z | platform | 403.15 | 581.38 | 1489 | 49.63 | 0 | 10 | 10 | 0.200883 | 0 (platform threads) |
+| 20261230T205616Z | platform | 403.13 | 506.66 | 1489 | 49.63 | 0 | 10 | 10 | 0.200872 | 0 (platform threads) |
+
+What moved: Hikari active sat at the pool cap of 10, pending peaked at 10, and mean acquire time was about 201 ms, one `pg_sleep` wait. p50 sat near 403 ms, which is the 200 ms sleep plus that queue wait. Throughput was 49.60 rps in both virtual runs and 49.63 rps in both platform runs, close to 10 connections / 0.2 s.
+
+What did not move: thread mode. Virtual and platform runs matched on p50, throughput, error rate, pool peaks, and acquire time. p99 differed by tens of milliseconds between repeats of the same mode, so those p99 gaps are noise at this sample size. `jvm_threads_live` peaked at 25 in virtual mode and 58 in platform mode; that gauge counts platform threads, including carriers, and does not count virtual threads.
+
+The bottleneck was the Hikari pool. Virtual threads did not add connections. The 3 s acquire timeout was longer than the observed wait, so requests queued instead of failing. The first virtual db run recorded 3 `jdk.VirtualThreadPinned` events, lasting 1.19-2.21 ms, with `pinnedReason` `Freeze or preempt failed (2)` and `blockingOperation` `Contended monitor enter`, on class-loading frames. The second virtual db run recorded 1 such event, lasting 1.62 ms. Neither recording showed pins on the JDBC `pg_sleep` path.
+
+### Request threads: virtual vs platform HTTP
+
+Same `VUS=20`. Platform `http` used the script default `TOMCAT_MAX_THREADS=10`, which is below VUS. One run each.
+
+```bash
+./scripts/run-experiment.sh virtual http
+./scripts/run-experiment.sh platform http
+```
+
+| mode | tomcat max | p50 ms | p99 ms | requests | throughput rps | error rate | Hikari active peak | Hikari pending peak |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| virtual | 50 (does not cap virtual request concurrency) | 202.26 | 213.16 | 2960 | 98.67 | 0 | 0 | 0 |
+| platform | 10 | 405.68 | 610.86 | 1476 | 49.20 | 0 | 0 | 0 |
+
+What moved: with virtual threads, p50 stayed near the 200 ms stub delay and throughput was 98.67 rps, close to 20 VUs / 0.2 s. With 10 Tomcat platform threads, p50 rose to 405.68 ms and throughput fell to 49.20 rps, close to 10 / 0.2 s. p99 rose from 213.16 ms to 610.86 ms.
+
+What did not move: error rate stayed 0. Hikari stayed idle; this path does not borrow a connection. The stub Tomcat pool stayed at 50, above VUS 20, so the stub was not the cap.
+
+The bottleneck in platform mode was Tomcat's request-thread pool. Virtual threads removed that cap for this offered load.
+
+### Fan-out
+
+`VUS=20`, `FANOUT_N=8`, `DELAY_MS=200`. Platform fan-out used a small executor. Virtual executor and virtual structured fan-out used the defaults. The script raised the stub Tomcat pool to 160 on the virtual fan-out runs so the stub would not cap 20 * 8 in-flight calls. One run each.
+
+```bash
+FANOUT_N=8 FANOUT_PLATFORM_POOL_SIZE=4 ./scripts/run-experiment.sh platform fanout
+FANOUT_N=8 ./scripts/run-experiment.sh virtual fanout
+FANOUT_N=8 ./scripts/run-experiment.sh virtual fanout-structured
+```
+
+| mode | scenario | pool / workers | stub Tomcat max | p50 ms | p99 ms | requests | throughput rps | error rate |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| platform | fanout (`executor`) | `FANOUT_PLATFORM_POOL_SIZE=4` | 50 | 8099.29 | 15470.42 | 75 | 2.50 | 0 |
+| virtual | fanout (`executor`) | one virtual thread per call | 160 | 201.35 | 211.77 | 2947 | 98.23 | 0 |
+| virtual | fanout-structured | `StructuredTaskScope` virtual forks | 160 | 201.73 | 210.58 | 2964 | 98.80 | 0 |
+
+What moved: platform executor fan-out with 4 workers queued. Each request needs 8 stub calls of 200 ms, and 20 VUs offer 160 calls against 4 workers. p50 was 8099.29 ms and throughput was 2.50 rps. Virtual executor fan-out and virtual structured fan-out both kept p50 near 201 ms and throughput near 98 rps, the same shape as virtual `http`. Structured and executor virtual fan-out matched each other on p50 and throughput; p99 was 211.77 ms vs 210.58 ms.
+
+What did not move: error rate stayed 0. Hikari stayed idle. The stub concurrency semaphore stayed off.
+
+The bottleneck in the platform run was the 4-thread fan-out executor, shared by every request. Virtual threads moved that work off a small platform pool. Structured concurrency did not change throughput relative to virtual executor fan-out in this configuration.
+
+### Pinning versus lock contention
+
+Optional comparison, virtual mode, `GET /lab/pinning`, `DELAY_MS=200`, `VUS=20`, JFR on. One run each.
+
+```bash
+JFR=1 PINNING_MODE=synchronized ./scripts/run-experiment.sh virtual pinning
+JFR=1 PINNING_MODE=native ./scripts/run-experiment.sh virtual pinning
+```
+
+| PINNING_MODE | p50 ms | p99 ms | requests | throughput rps | error rate | jdk.VirtualThreadPinned |
+| --- | --- | --- | --- | --- | --- | --- |
+| synchronized | 4005.94 | 7528.60 | 150 | 5.00 | 0 | 5 |
+| native | 1007.92 | 1718.87 | 596 | 19.87 | 0 | 713 |
+
+`synchronized`: throughput was 5.00 rps and p50 was 4005.94 ms, which matches one shared monitor around a 200 ms sleep with 20 waiters (20 * 0.2 s). The 5 pin events lasted 1.07-2.62 ms. Four were class-loading monitor enters (`Freeze or preempt failed (2)`); one was an `Object.wait` while another thread initialized a Spring request-parameter class. None of those stacks went through the `synchronized` sleep. On this JDK the sleep inside `synchronized` did not pin; the shared lock still serialized the requests.
+
+`native`: 712 of 713 pin events had `pinnedReason` `Native or VM frame on stack` and `blockingOperation` `LockSupport.park`, with stacks through `NativeCallbackPin.compare` and `Thread.sleep`. Durations reached 202 ms. Throughput was 19.87 rps and p50 was 1007.92 ms, which matches 4 carrier threads each held for the 200 ms sleep (4 / 0.2 s, and 20 VUs / 4 * 200 ms). The remaining pin event was a 1.13 ms `Object.wait` during upcall class initialization.
+
+What moved: `synchronized` collapsed throughput by lock contention without pinning the sleep. `native` pinned carriers, so the carrier pool of 4 became the cap. Hikari stayed idle on both runs; this path does not use JDBC.
+
+### What the runs show
+
+Virtual threads helped when the limit was request threads or fan-out workers: `http` with Tomcat max 10, and fan-out with a 4-thread platform executor. They did not help `db` when Hikari max was 10 and VUS was 20: both modes queued on the pool, with pending connections and ~201 ms acquire time. A shared `synchronized` lock capped virtual-thread throughput at 5.00 rps without pinning the sleep. The native FFM callback did pin, and with 4 cores that pin showed up as a carrier-pool cap of 19.87 rps.
+
+These are short closed-loop runs on one shared VM. Repeat them on the machine you care about before treating the absolute latencies as capacity numbers.
 
 ## References
 
